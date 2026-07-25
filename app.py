@@ -105,6 +105,24 @@ def load_agent_data_snapshot():
     }
 
 
+def load_agent_data():
+    """라이브 BigQuery 조회를 먼저 시도하고, 실패하면 로컬 스냅샷으로 대체한다.
+
+    Returns:
+        (data, mode) 튜플. data는 {"agents", "csat", "recontact"} 딕셔너리(둘 다 실패하면 None),
+        mode는 "live" / "snapshot" / "unavailable" 중 하나.
+    """
+    try:
+        return load_agent_data_live(), "live"
+    except Exception:
+        pass
+
+    try:
+        return load_agent_data_snapshot(), "snapshot"
+    except Exception:
+        return None, "unavailable"
+
+
 def calc_enps(scores):
     total = len(scores)
     promoters = (scores >= 9).sum()
@@ -548,18 +566,7 @@ with tab_dashboard:
 
     st.subheader("상담원 관점: 직원만족도와 고객 경험")
 
-    try:
-        agent_data = load_agent_data_live()
-        data_mode = "live"
-    except Exception:
-        agent_data = None
-        data_mode = "snapshot"
-
-    if agent_data is None:
-        try:
-            agent_data = load_agent_data_snapshot()
-        except Exception:
-            agent_data = None
+    agent_data, data_mode = load_agent_data()
 
     if agent_data is None:
         st.error(
@@ -568,9 +575,13 @@ with tab_dashboard:
         )
     else:
         if data_mode == "live":
-            st.caption("🟢 라이브 — BigQuery에서 실시간으로 조회한 데이터입니다.")
+            st.caption("🟢 BigQuery 라이브 데이터")
         else:
-            st.caption(f"🟡 스냅샷 — BigQuery 연동이 없어 {SNAPSHOT_DATE} 기준 로컬 스냅샷을 표시합니다.")
+            snapshot_month_day = pd.Timestamp(SNAPSHOT_DATE).strftime("%m월 %d일").lstrip("0").replace(" 0", " ")
+            st.caption(
+                f"🟡 로컬 스냅샷 데이터 ({snapshot_month_day} 기준) — 배포 환경에 BigQuery 인증 정보가 없어 "
+                "그 시점 데이터로 대체 표시 중입니다"
+            )
 
         agents_full = agent_data["agents"]
         agent_csat_full = agent_data["csat"]
