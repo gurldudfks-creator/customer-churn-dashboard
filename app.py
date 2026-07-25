@@ -4,12 +4,15 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from google.cloud import bigquery
 from plotly.subplots import make_subplots
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+PROJECT_ID = "project-4fdda586-c9f3-4e69-abc"
 
 GRAY = "#a8a7a1"
 RED = "#d03b3b"
+BLUE = "#2a78d6"
 
 
 @st.cache_data
@@ -21,6 +24,49 @@ def load_data():
         "consultations": pd.read_csv(os.path.join(DATA_DIR, "data_consultations.csv"), encoding="utf-8-sig"),
         "usage": pd.read_csv(os.path.join(DATA_DIR, "data_usage_history.csv"), encoding="utf-8-sig"),
     }
+
+
+@st.cache_data
+def load_agents():
+    client = bigquery.Client(project=PROJECT_ID)
+    return client.query(
+        f"""
+        SELECT agent_id, team, agent_satisfaction, overtime_hours_avg, training_completed_yn
+        FROM `{PROJECT_ID}.cs_data.agents`
+        """
+    ).to_dataframe()
+
+
+@st.cache_data
+def load_agent_csat():
+    client = bigquery.Client(project=PROJECT_ID)
+    return client.query(
+        f"""
+        SELECT a.agent_id, a.team, s.csat
+        FROM `{PROJECT_ID}.cs_data.agents` AS a
+        JOIN `{PROJECT_ID}.cs_data.consultations` AS c ON a.agent_id = c.agent_id
+        JOIN `{PROJECT_ID}.cs_data.satisfaction` AS s ON c.consult_id = s.consult_id
+        """
+    ).to_dataframe()
+
+
+@st.cache_data
+def load_agent_recontact():
+    client = bigquery.Client(project=PROJECT_ID)
+    return client.query(
+        f"""
+        SELECT a.agent_id, a.team, c.is_recontact
+        FROM `{PROJECT_ID}.cs_data.agents` AS a
+        JOIN `{PROJECT_ID}.cs_data.consultations` AS c ON a.agent_id = c.agent_id
+        """
+    ).to_dataframe()
+
+
+def calc_enps(scores):
+    total = len(scores)
+    promoters = (scores >= 9).sum()
+    detractors = (scores <= 6).sum()
+    return (promoters - detractors) / total * 100
 
 
 def chart_voc(customers, voc):
@@ -260,36 +306,241 @@ def chart_tenure_usage(customers, usage):
     return fig
 
 
-st.set_page_config(page_title="고객은 왜 이탈하는가", layout="wide")
+def calc_team_enps(agents_df):
+    return (
+        agents_df.groupby("team")["agent_satisfaction"]
+        .apply(calc_enps)
+        .reindex(["1팀", "2팀", "3팀"])
+    )
 
-data = load_data()
-customers = data["customers"]
+
+def chart_enps_gauge(value, title):
+    NEG_BG = "#f7dcdb"
+    POS_BG = "#e4e4e0"
+
+    fig = go.Figure(
+        go.Indicator(
+            mode="gauge+number",
+            value=value,
+            title={"text": title},
+            number={"font": {"size": 40}},
+            gauge={
+                "axis": {"range": [-100, 100]},
+                "bar": {"color": "#0b0b0b", "thickness": 0.3},
+                "steps": [
+                    {"range": [-100, 0], "color": NEG_BG},
+                    {"range": [0, 100], "color": POS_BG},
+                ],
+            },
+        )
+    )
+    fig.update_layout(height=280, margin=dict(t=60, b=20, l=30, r=30))
+    return fig
+
+
+def chart_enps_team_card(team, value, is_selected):
+    title_text = f"▶ {team} eNPS" if is_selected else f"{team} eNPS"
+    fig = go.Figure(
+        go.Indicator(
+            mode="number",
+            value=value,
+            title={"text": title_text},
+            number={"font": {"size": 34, "color": RED if value < 0 else GRAY}},
+        )
+    )
+    fig.update_layout(height=280, margin=dict(t=60, b=20, l=10, r=10))
+    return fig
+
+
+def chart_burnout_csat(agents_df, agent_csat_df, selected_team):
+    csat_avg = agent_csat_df.groupby("agent_id")["csat"].mean().rename("avg_csat")
+    merged = agents_df[["agent_id", "overtime_hours_avg"]].merge(csat_avg, on="agent_id", how="inner")
+
+    label = "전체" if selected_team == "전체" else selected_team
+    title = f"초과근무 시간(번아웃) vs 상담원별 CSAT 평균 ({label})"
+
+    if len(merged) < 2:
+        fig = px.scatter(merged, x="overtime_hours_avg", y="avg_csat", title=title)
+        fig.add_annotation(
+            text="표본이 부족해 상관계수를 계산할 수 없습니다",
+            xref="paper", yref="paper", x=0.5, y=0.5, showarrow=False,
+        )
+        return fig
+
+    corr = merged["overtime_hours_avg"].corr(merged["avg_csat"])
+
+    fig = px.scatter(
+        merged,
+        x="overtime_hours_avg",
+        y="avg_csat",
+        trendline="ols",
+        custom_data=["agent_id", "overtime_hours_avg", "avg_csat"],
+        title=title,
+    )
+    fig.update_traces(
+        hovertemplate=(
+            "상담원ID: %{customdata[0]}<br>초과근무 시간: %{customdata[1]}시간<br>"
+            "CSAT 평균: %{customdata[2]:.2f}<extra></extra>"
+        ),
+        selector=dict(mode="markers"),
+    )
+    fig.add_annotation(
+        text=f"r = {corr:.2f}",
+        xref="paper", yref="paper", x=0.98, y=0.98, showarrow=False,
+        font=dict(size=16, color="#0b0b0b"), align="right",
+    )
+    fig.update_layout(xaxis_title="초과근무 시간(월평균, 시간)", yaxis_title="CSAT 평균")
+    return fig
+
+
+def chart_training_comparison(agents_df, agent_csat_df, agent_recontact_df, selected_team):
+    training_map = agents_df.set_index("agent_id")["training_completed_yn"]
+
+    csat_by_training = (
+        agent_csat_df.assign(training=agent_csat_df["agent_id"].map(training_map))
+        .groupby("training")["csat"]
+        .mean()
+    )
+    recontact_by_training = (
+        agent_recontact_df.assign(training=agent_recontact_df["agent_id"].map(training_map))
+        .groupby("training")["is_recontact"]
+        .apply(lambda s: s.mean() * 100)
+    )
+
+    def label(v):
+        return "Y" if v else "N"
+
+    csat_by_training.index = csat_by_training.index.map(label)
+    recontact_by_training.index = recontact_by_training.index.map(label)
+    csat_by_training = csat_by_training.reindex(["Y", "N"])
+    recontact_by_training = recontact_by_training.reindex(["Y", "N"])
+
+    colors = [BLUE, GRAY]
+    label_text = "전체" if selected_team == "전체" else selected_team
+
+    fig = make_subplots(rows=1, cols=2, subplot_titles=["CSAT 평균", "재문의율 평균"])
+
+    fig.add_trace(
+        go.Bar(
+            x=csat_by_training.index,
+            y=csat_by_training.values,
+            marker_color=colors,
+            text=csat_by_training.round(2),
+            texttemplate="%{text:.2f}",
+            textposition="outside",
+            showlegend=False,
+        ),
+        row=1, col=1,
+    )
+    fig.add_trace(
+        go.Bar(
+            x=recontact_by_training.index,
+            y=recontact_by_training.values,
+            marker_color=colors,
+            text=recontact_by_training.round(1),
+            texttemplate="%{text:.1f}%",
+            textposition="outside",
+            showlegend=False,
+        ),
+        row=1, col=2,
+    )
+
+    fig.update_yaxes(title_text="CSAT 평균", row=1, col=1)
+    fig.update_yaxes(title_text="재문의율 (%)", row=1, col=2)
+    fig.update_xaxes(title_text="교육 이수 여부", row=1, col=1)
+    fig.update_xaxes(title_text="교육 이수 여부", row=1, col=2)
+    fig.update_layout(title=f"교육 이수 여부(Y/N)에 따른 CSAT 평균 vs 재문의율 평균 ({label_text})")
+    return fig
+
+
+def load_report_markdown():
+    report_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "Report", "고객서비스_만족도개선_리포트.md"
+    )
+    with open(report_path, encoding="utf-8") as f:
+        text = f.read()
+    if text.startswith("---"):
+        end = text.find("---", 3)
+        if end != -1:
+            text = text[end + 3:].lstrip()
+    return text
+
+
+st.set_page_config(page_title="고객은 왜 이탈하는가", layout="wide")
 
 st.title("고객은 왜 이탈하는가 — 이탈 원인 진단 대시보드")
 
-total_count = len(customers)
-total_churned = (customers["churn_yn"] == "Y").sum()
-total_rate = total_churned / total_count * 100
+tab_dashboard, tab_report = st.tabs(["대시보드", "개선 제안 리포트"])
 
-col1, col2, col3 = st.columns(3)
-col1.metric("전체 고객 수", f"{total_count}명")
-col2.metric("이탈 고객 수", f"{total_churned}명")
-col3.metric("전체 이탈율", f"{total_rate:.1f}%")
+with tab_dashboard:
+    data = load_data()
+    customers = data["customers"]
 
-st.subheader("① VOC로 본 이탈")
-st.plotly_chart(chart_voc(customers, data["voc"]), use_container_width=True)
+    total_count = len(customers)
+    total_churned = (customers["churn_yn"] == "Y").sum()
+    total_rate = total_churned / total_count * 100
 
-st.subheader("② 채널·만족도로 본 이탈")
-st.plotly_chart(chart_channel_csat(data["satisfaction"], data["consultations"]), use_container_width=True)
+    col1, col2, col3 = st.columns(3)
+    col1.metric("전체 고객 수", f"{total_count}명")
+    col2.metric("이탈 고객 수", f"{total_churned}명")
+    col3.metric("전체 이탈율", f"{total_rate:.1f}%")
 
-st.subheader("③ 재문의 반복으로 본 이탈")
-st.plotly_chart(chart_recontact_bucket(customers, data["consultations"]), use_container_width=True)
+    st.subheader("① VOC로 본 이탈")
+    st.plotly_chart(chart_voc(customers, data["voc"]), use_container_width=True)
 
-st.subheader("④ 요금제로 본 이탈")
-st.plotly_chart(chart_plan(customers), use_container_width=True)
+    st.subheader("② 채널·만족도로 본 이탈")
+    st.plotly_chart(chart_channel_csat(data["satisfaction"], data["consultations"]), use_container_width=True)
 
-st.subheader("⑤ 지역으로 본 이탈")
-st.plotly_chart(chart_region(customers), use_container_width=True)
+    st.subheader("③ 재문의 반복으로 본 이탈")
+    st.plotly_chart(chart_recontact_bucket(customers, data["consultations"]), use_container_width=True)
 
-st.subheader("⑥ 가입기간·이용량으로 본 이탈")
-st.plotly_chart(chart_tenure_usage(customers, data["usage"]), use_container_width=True)
+    st.subheader("④ 요금제로 본 이탈")
+    st.plotly_chart(chart_plan(customers), use_container_width=True)
+
+    st.subheader("⑤ 지역으로 본 이탈")
+    st.plotly_chart(chart_region(customers), use_container_width=True)
+
+    st.subheader("⑥ 가입기간·이용량으로 본 이탈")
+    st.plotly_chart(chart_tenure_usage(customers, data["usage"]), use_container_width=True)
+
+    st.subheader("상담원 관점: 직원만족도와 고객 경험")
+
+    agents_full = load_agents()
+    agent_csat_full = load_agent_csat()
+    agent_recontact_full = load_agent_recontact()
+
+    team_options = ["전체"] + sorted(agents_full["team"].unique().tolist())
+    selected_team = st.selectbox("팀 선택", team_options)
+
+    if selected_team == "전체":
+        agents_scope = agents_full
+        agent_csat_scope = agent_csat_full
+        agent_recontact_scope = agent_recontact_full
+    else:
+        agents_scope = agents_full[agents_full["team"] == selected_team]
+        agent_csat_scope = agent_csat_full[agent_csat_full["team"] == selected_team]
+        agent_recontact_scope = agent_recontact_full[agent_recontact_full["team"] == selected_team]
+
+    overall_enps = calc_enps(agents_full["agent_satisfaction"])
+    team_enps = calc_team_enps(agents_full)
+    gauge_value = overall_enps if selected_team == "전체" else team_enps[selected_team]
+    gauge_title = "전체 eNPS" if selected_team == "전체" else f"{selected_team} eNPS"
+
+    col_gauge, col_t1, col_t2, col_t3 = st.columns([2, 1, 1, 1])
+    with col_gauge:
+        st.plotly_chart(chart_enps_gauge(gauge_value, gauge_title), use_container_width=True)
+    for col, team in zip([col_t1, col_t2, col_t3], ["1팀", "2팀", "3팀"]):
+        with col:
+            st.plotly_chart(
+                chart_enps_team_card(team, team_enps[team], team == selected_team),
+                use_container_width=True,
+            )
+
+    st.plotly_chart(chart_burnout_csat(agents_scope, agent_csat_scope, selected_team), use_container_width=True)
+    st.plotly_chart(
+        chart_training_comparison(agents_scope, agent_csat_scope, agent_recontact_scope, selected_team),
+        use_container_width=True,
+    )
+
+with tab_report:
+    st.markdown(load_report_markdown())
