@@ -5,6 +5,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from google.cloud import bigquery
+from google.oauth2 import service_account
 from plotly.subplots import make_subplots
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
@@ -13,6 +14,18 @@ PROJECT_ID = "project-4fdda586-c9f3-4e69-abc"
 GRAY = "#a8a7a1"
 RED = "#d03b3b"
 BLUE = "#2a78d6"
+
+
+def get_bigquery_client():
+    try:
+        service_account_info = st.secrets["gcp_service_account"]
+    except Exception:
+        service_account_info = None
+
+    if service_account_info is not None:
+        credentials = service_account.Credentials.from_service_account_info(service_account_info)
+        return bigquery.Client(project=PROJECT_ID, credentials=credentials)
+    return bigquery.Client(project=PROJECT_ID)
 
 
 @st.cache_data
@@ -28,7 +41,7 @@ def load_data():
 
 @st.cache_data
 def load_agents():
-    client = bigquery.Client(project=PROJECT_ID)
+    client = get_bigquery_client()
     return client.query(
         f"""
         SELECT agent_id, team, agent_satisfaction, overtime_hours_avg, training_completed_yn
@@ -39,7 +52,7 @@ def load_agents():
 
 @st.cache_data
 def load_agent_csat():
-    client = bigquery.Client(project=PROJECT_ID)
+    client = get_bigquery_client()
     return client.query(
         f"""
         SELECT a.agent_id, a.team, s.csat
@@ -52,7 +65,7 @@ def load_agent_csat():
 
 @st.cache_data
 def load_agent_recontact():
-    client = bigquery.Client(project=PROJECT_ID)
+    client = get_bigquery_client()
     return client.query(
         f"""
         SELECT a.agent_id, a.team, c.is_recontact
