@@ -10,6 +10,7 @@ from plotly.subplots import make_subplots
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 PROJECT_ID = "project-4fdda586-c9f3-4e69-abc"
+SNAPSHOT_DATE = "2026-07-25"
 
 GRAY = "#a8a7a1"
 RED = "#d03b3b"
@@ -73,6 +74,35 @@ def load_agent_recontact():
         JOIN `{PROJECT_ID}.cs_data.consultations` AS c ON a.agent_id = c.agent_id
         """
     ).to_dataframe()
+
+
+@st.cache_data
+def load_agent_data_live():
+    return {
+        "agents": load_agents(),
+        "csat": load_agent_csat(),
+        "recontact": load_agent_recontact(),
+    }
+
+
+@st.cache_data
+def load_agent_data_snapshot():
+    agents_snapshot = pd.read_csv(
+        os.path.join(DATA_DIR, "agents_snapshot.csv"), encoding="utf-8-sig"
+    )
+    consult_snapshot = pd.read_csv(
+        os.path.join(DATA_DIR, "agent_consultations_snapshot.csv"), encoding="utf-8-sig"
+    )
+
+    training_map = consult_snapshot.groupby("agent_id")["training_completed_yn"].first()
+    agents = agents_snapshot[["agent_id", "team", "overtime_hours_avg", "agent_satisfaction"]].copy()
+    agents["training_completed_yn"] = agents["agent_id"].map(training_map)
+
+    return {
+        "agents": agents,
+        "csat": consult_snapshot[["agent_id", "team", "csat"]],
+        "recontact": consult_snapshot[["agent_id", "team", "is_recontact"]],
+    }
 
 
 def calc_enps(scores):
@@ -519,18 +549,33 @@ with tab_dashboard:
     st.subheader("상담원 관점: 직원만족도와 고객 경험")
 
     try:
-        agents_full = load_agents()
-        agent_csat_full = load_agent_csat()
-        agent_recontact_full = load_agent_recontact()
+        agent_data = load_agent_data_live()
+        data_mode = "live"
     except Exception:
-        agents_full = None
+        agent_data = None
+        data_mode = "snapshot"
 
-    if agents_full is None:
-        st.info(
-            "BigQuery 연동이 아직 설정되지 않아 이 섹션은 표시할 수 없습니다. "
-            "관리자가 서비스 계정 접근 권한을 설정하면 자동으로 표시됩니다."
+    if agent_data is None:
+        try:
+            agent_data = load_agent_data_snapshot()
+        except Exception:
+            agent_data = None
+
+    if agent_data is None:
+        st.error(
+            "BigQuery 라이브 연결과 로컬 스냅샷 모두 사용할 수 없어 이 섹션을 표시할 수 없습니다. "
+            "`data/agents_snapshot.csv`, `data/agent_consultations_snapshot.csv` 파일이 있는지 확인해주세요."
         )
     else:
+        if data_mode == "live":
+            st.caption("🟢 라이브 — BigQuery에서 실시간으로 조회한 데이터입니다.")
+        else:
+            st.caption(f"🟡 스냅샷 — BigQuery 연동이 없어 {SNAPSHOT_DATE} 기준 로컬 스냅샷을 표시합니다.")
+
+        agents_full = agent_data["agents"]
+        agent_csat_full = agent_data["csat"]
+        agent_recontact_full = agent_data["recontact"]
+
         team_options = ["전체"] + sorted(agents_full["team"].unique().tolist())
         selected_team = st.selectbox("팀 선택", team_options)
 
