@@ -518,42 +518,51 @@ with tab_dashboard:
 
     st.subheader("상담원 관점: 직원만족도와 고객 경험")
 
-    agents_full = load_agents()
-    agent_csat_full = load_agent_csat()
-    agent_recontact_full = load_agent_recontact()
+    try:
+        agents_full = load_agents()
+        agent_csat_full = load_agent_csat()
+        agent_recontact_full = load_agent_recontact()
+    except Exception:
+        agents_full = None
 
-    team_options = ["전체"] + sorted(agents_full["team"].unique().tolist())
-    selected_team = st.selectbox("팀 선택", team_options)
-
-    if selected_team == "전체":
-        agents_scope = agents_full
-        agent_csat_scope = agent_csat_full
-        agent_recontact_scope = agent_recontact_full
+    if agents_full is None:
+        st.info(
+            "BigQuery 연동이 아직 설정되지 않아 이 섹션은 표시할 수 없습니다. "
+            "관리자가 서비스 계정 접근 권한을 설정하면 자동으로 표시됩니다."
+        )
     else:
-        agents_scope = agents_full[agents_full["team"] == selected_team]
-        agent_csat_scope = agent_csat_full[agent_csat_full["team"] == selected_team]
-        agent_recontact_scope = agent_recontact_full[agent_recontact_full["team"] == selected_team]
+        team_options = ["전체"] + sorted(agents_full["team"].unique().tolist())
+        selected_team = st.selectbox("팀 선택", team_options)
 
-    overall_enps = calc_enps(agents_full["agent_satisfaction"])
-    team_enps = calc_team_enps(agents_full)
-    gauge_value = overall_enps if selected_team == "전체" else team_enps[selected_team]
-    gauge_title = "전체 eNPS" if selected_team == "전체" else f"{selected_team} eNPS"
+        if selected_team == "전체":
+            agents_scope = agents_full
+            agent_csat_scope = agent_csat_full
+            agent_recontact_scope = agent_recontact_full
+        else:
+            agents_scope = agents_full[agents_full["team"] == selected_team]
+            agent_csat_scope = agent_csat_full[agent_csat_full["team"] == selected_team]
+            agent_recontact_scope = agent_recontact_full[agent_recontact_full["team"] == selected_team]
 
-    col_gauge, col_t1, col_t2, col_t3 = st.columns([2, 1, 1, 1])
-    with col_gauge:
-        st.plotly_chart(chart_enps_gauge(gauge_value, gauge_title), use_container_width=True)
-    for col, team in zip([col_t1, col_t2, col_t3], ["1팀", "2팀", "3팀"]):
-        with col:
-            st.plotly_chart(
-                chart_enps_team_card(team, team_enps[team], team == selected_team),
-                use_container_width=True,
-            )
+        overall_enps = calc_enps(agents_full["agent_satisfaction"])
+        team_enps = calc_team_enps(agents_full)
+        gauge_value = overall_enps if selected_team == "전체" else team_enps[selected_team]
+        gauge_title = "전체 eNPS" if selected_team == "전체" else f"{selected_team} eNPS"
 
-    st.plotly_chart(chart_burnout_csat(agents_scope, agent_csat_scope, selected_team), use_container_width=True)
-    st.plotly_chart(
-        chart_training_comparison(agents_scope, agent_csat_scope, agent_recontact_scope, selected_team),
-        use_container_width=True,
-    )
+        col_gauge, col_t1, col_t2, col_t3 = st.columns([2, 1, 1, 1])
+        with col_gauge:
+            st.plotly_chart(chart_enps_gauge(gauge_value, gauge_title), use_container_width=True)
+        for col, team in zip([col_t1, col_t2, col_t3], ["1팀", "2팀", "3팀"]):
+            with col:
+                st.plotly_chart(
+                    chart_enps_team_card(team, team_enps[team], team == selected_team),
+                    use_container_width=True,
+                )
+
+        st.plotly_chart(chart_burnout_csat(agents_scope, agent_csat_scope, selected_team), use_container_width=True)
+        st.plotly_chart(
+            chart_training_comparison(agents_scope, agent_csat_scope, agent_recontact_scope, selected_team),
+            use_container_width=True,
+        )
 
 with tab_report:
     st.markdown(load_report_markdown())
