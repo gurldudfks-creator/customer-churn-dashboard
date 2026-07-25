@@ -11,6 +11,9 @@ from plotly.subplots import make_subplots
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 PROJECT_ID = "project-4fdda586-c9f3-4e69-abc"
 SNAPSHOT_DATE = "2026-07-25"
+# BigQuery 라이브 조회 계획이 없을 때 True로 두면 스냅샷을 1순위로 시도한다.
+# (라이브 인증 시도가 느리게 실패하는 경우, 매번 그 지연을 기다리지 않도록)
+PREFER_SNAPSHOT = True
 
 GRAY = "#a8a7a1"
 RED = "#d03b3b"
@@ -106,21 +109,24 @@ def load_agent_data_snapshot():
 
 
 def load_agent_data():
-    """라이브 BigQuery 조회를 먼저 시도하고, 실패하면 로컬 스냅샷으로 대체한다.
+    """PREFER_SNAPSHOT 설정에 따라 우선순위대로 시도하고, 실패하면 다른 쪽으로 대체한다.
 
     Returns:
         (data, mode) 튜플. data는 {"agents", "csat", "recontact"} 딕셔너리(둘 다 실패하면 None),
         mode는 "live" / "snapshot" / "unavailable" 중 하나.
     """
-    try:
-        return load_agent_data_live(), "live"
-    except Exception:
-        pass
+    if PREFER_SNAPSHOT:
+        attempts = [(load_agent_data_snapshot, "snapshot"), (load_agent_data_live, "live")]
+    else:
+        attempts = [(load_agent_data_live, "live"), (load_agent_data_snapshot, "snapshot")]
 
-    try:
-        return load_agent_data_snapshot(), "snapshot"
-    except Exception:
-        return None, "unavailable"
+    for loader, mode in attempts:
+        try:
+            return loader(), mode
+        except Exception:
+            continue
+
+    return None, "unavailable"
 
 
 def calc_enps(scores):
@@ -579,8 +585,8 @@ with tab_dashboard:
         else:
             snapshot_month_day = pd.Timestamp(SNAPSHOT_DATE).strftime("%m월 %d일").lstrip("0").replace(" 0", " ")
             st.caption(
-                f"🟡 로컬 스냅샷 데이터 ({snapshot_month_day} 기준) — 배포 환경에 BigQuery 인증 정보가 없어 "
-                "그 시점 데이터로 대체 표시 중입니다"
+                f"🟡 로컬 스냅샷 데이터 ({snapshot_month_day} 기준) — "
+                "BigQuery 라이브 조회 대신 그 시점 데이터를 표시 중입니다"
             )
 
         agents_full = agent_data["agents"]
